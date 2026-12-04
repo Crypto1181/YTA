@@ -6,8 +6,18 @@
 const crypto = require('crypto');
 const User = require('../model/user.model');
 
-const BACHS_API_KEY = process.env.BACHS_API_KEY || '';
-const BACHS_BASE_URL = process.env.BACHS_API_URL || 'https://api.bachs.io/v1';
+const BACHS_API_KEY = (process.env.BACHS_API_KEY || '').trim();
+const DEFAULT_BACHS_BASE_URL = 'https://api.bachs.io/v1';
+const rawBaseUrl = (process.env.BACHS_API_URL || '').trim().replace(/\/+$/, '');
+const BACHS_BASE_URL = /^https?:\/\/.+/i.test(rawBaseUrl) ? rawBaseUrl : DEFAULT_BACHS_BASE_URL;
+
+function safeErrorMessage(error, fallback = 'Payment service temporarily unavailable') {
+  const msg = String(error?.message || fallback);
+  if (/sk_live_|sk_test_|whsec_|Failed to parse URL/i.test(msg)) {
+    return fallback;
+  }
+  return msg;
+}
 
 // Supported Bachs Currencies
 const SUPPORTED_CURRENCIES = ['USD', 'NGN', 'KES', 'GHS', 'ZMW', 'UGX', 'TZS', 'RWF', 'XOF', 'XAF', 'MWK'];
@@ -206,7 +216,7 @@ exports.createCheckoutSession = async (req, res) => {
     console.error('Bachs Checkout creation error:', error);
     return res.status(500).json({
       success: false,
-      message: error.message || 'Server error creating checkout session'
+      message: safeErrorMessage(error, 'Server error creating checkout session')
     });
   }
 };
@@ -260,7 +270,7 @@ exports.verifySession = async (req, res) => {
       session: data
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: safeErrorMessage(error) });
   }
 };
 
