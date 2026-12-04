@@ -3,6 +3,7 @@
  * Integrates official Bachs Checkout Sessions, Webhooks & multi-currency processing
  */
 
+const crypto = require('crypto');
 const User = require('../model/user.model');
 
 const BACHS_API_KEY = process.env.BACHS_API_KEY || '';
@@ -10,6 +11,101 @@ const BACHS_BASE_URL = process.env.BACHS_API_URL || 'https://api.bachs.io/v1';
 
 // Supported Bachs Currencies
 const SUPPORTED_CURRENCIES = ['USD', 'NGN', 'KES', 'GHS', 'ZMW', 'UGX', 'TZS', 'RWF', 'XOF', 'XAF', 'MWK'];
+
+const COURSE_KEYWORDS = [
+  'course', 'playbook', 'track', 'roadmap', 'guide',
+  'foundations', 'workshop', 'lab', 'atlas', 'method', 'sprint',
+  'silentchannel', 'silentcast', 'channelpeak', 'channelops',
+  'peakretention', 'clickmagnet', 'thumbclick', 'storyarc',
+  'blueprint', 'mastery', '101', 'hack'
+];
+
+function inferItemType(itemType, itemName) {
+  if (itemType && ['course', 'software', 'license', 'subscription'].includes(itemType)) {
+    return itemType;
+  }
+  const lower = (itemName || '').toLowerCase();
+  return COURSE_KEYWORDS.some(k => lower.includes(k)) ? 'course' : 'software';
+}
+
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+  } catch (_) {
+    return false;
+  }
+}
+
+function verifyBachsWebhookSignature(req) {
+  const secretRaw = process.env.BACHS_WEBHOOK_SECRET || '';
+  if (!secretRaw.trim()) {
+    return { configured: false, valid: true };
+  }
+
+  const secrets = secretRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
+  const sigV2 = req.headers['x-bachs-signature-v2'];
+  const sigV1 = req.headers['x-bachs-signature'];
+  const tsHeader = req.headers['x-bachs-timestamp'];
+
+  let timestamp = tsHeader || '';
+  const candidates = [];
+
+  if (typeof sigV2 === 'string' && sigV2.trim()) {
+    for (const part of sigV2.split(',')) {
+      const [key, val] = part.trim().split('=');
+      if (key === 't' && val) timestamp = val;
+      if (key === 'v1' && val) candidates.push(val);
+    }
+  } else if (typeof sigV1 === 'string' && sigV1.trim()) {
+    candidates.push(sigV1.trim());
+  }
+
+  if (!timestamp || candidates.length === 0) {
+    return { configured: true, valid: false, reason: 'Missing Bachs signature headers' };
+  }
+
+  const signedPayload = `${timestamp}.${rawBody}`;
+  for (const secret of secrets) {
+    const expected = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+    if (candidates.some(sig => timingSafeHexEqual(expected, sig))) {
+      return { configured: true, valid: true };
+    }
+  }
+
+  return { configured: true, valid: false, reason: 'Signature mismatch' };
+}
+
+async function recordVerifiedPurchase({ email, itemId, itemName, itemType, amount, currency, checkoutId, reference }) {
+  if (!email) return;
+  const ref = checkoutId || reference;
+  if (!ref) return;
+
+  try {
+    const purchaseRecord = {
+      itemId: itemId || 'prod_' + Date.now(),
+      itemName: itemName || 'YTA Product',
+      itemType: inferItemType(itemType, itemName),
+      price: Number(amount || 0),
+      currency: (currency || 'USD').toUpperCase(),
+      paymentMethod: 'Bachs Hosted Gateway',
+      bacsReference: ref,
+      purchasedAt: new Date()
+    };
+
+    await User.findOneAndUpdate(
+      {
+        email: email.toLowerCase().trim(),
+        'purchases.bacsReference': { $ne: ref }
+      },
+      { $push: { purchases: purchaseRecord } },
+      { new: true }
+    );
+  } catch (dbErr) {
+    console.warn('Could not persist verified purchase to MongoDB:', dbErr.message);
+  }
+}
 
 /**
  * Get Supported Currencies & Bachs Config
@@ -97,29 +193,7 @@ exports.createCheckoutSession = async (req, res) => {
       });
     }
 
-    // Persist purchase to user's MongoDB record if user email is known
-    if (email) {
-      try {
-        const purchaseRecord = {
-          itemId: itemId || 'prod_' + Date.now(),
-          itemName: itemName || 'YTA Masterclass / AI Software',
-          itemType: itemType || ((itemName && (itemName.toLowerCase().includes('course') || itemName.toLowerCase().includes('mastery') || itemName.toLowerCase().includes('blueprint'))) ? 'course' : 'software'),
-          price: Number(formattedAmount),
-          currency: selectedCurrency,
-          paymentMethod: 'Bachs Hosted Gateway',
-          bacsReference: data.checkout_id,
-          purchasedAt: new Date()
-        };
-        await User.findOneAndUpdate(
-          { email: email.toLowerCase().trim() },
-          { $push: { purchases: purchaseRecord } },
-          { new: true }
-        );
-      } catch (dbErr) {
-        console.warn('Could not persist purchase to user document in Mongo:', dbErr.message);
-      }
-    }
-
+    // Persist order details via Bachs metadata; fulfilled once payment succeeds via verify-session or webhook
     return res.status(200).json({
       success: true,
       message: 'Bachs Checkout Session created successfully',
@@ -143,6 +217,10 @@ exports.createCheckoutSession = async (req, res) => {
  */
 exports.verifySession = async (req, res) => {
   try {
+    if (!BACHS_API_KEY) {
+      return res.status(503).json({ success: false, message: 'Payment gateway not configured.' });
+    }
+
     const { checkoutId } = req.params;
 
     const response = await fetch(`${BACHS_BASE_URL}/checkout-sessions/${checkoutId}`, {
@@ -156,8 +234,29 @@ exports.verifySession = async (req, res) => {
       return res.status(response.status).json({ success: false, message: data.detail });
     }
 
+    const sessionStatus = (data.status || '').toLowerCase();
+    const paymentStatus = (data.payment_status || data.charge?.status || '').toLowerCase();
+    const isPaid = ['complete', 'completed', 'paid', 'succeeded'].includes(sessionStatus)
+      || ['paid', 'succeeded'].includes(paymentStatus);
+
+    if (isPaid) {
+      const meta = data.metadata || data.charge?.meta || {};
+      const email = data.customer?.email || data.customer_details?.email || data.charge?.customer?.email;
+      await recordVerifiedPurchase({
+        email,
+        itemId: meta.itemId,
+        itemName: meta.itemName,
+        itemType: meta.itemType,
+        amount: data.amount,
+        currency: data.currency,
+        checkoutId: data.checkout_id || checkoutId,
+        reference: data.reference
+      });
+    }
+
     return res.status(200).json({
       success: true,
+      paid: isPaid,
       session: data
     });
   } catch (error) {
@@ -168,25 +267,54 @@ exports.verifySession = async (req, res) => {
 /**
  * Bachs Webhook Endpoint
  * POST /api/payment/webhook
- * Handles events: checkout_session.completed, charge.successful
+ * Handles events: collection.succeeded, checkout.completed (plus legacy aliases)
  */
 exports.handleWebhook = async (req, res) => {
   try {
-    const signature = req.headers['x-bachs-signature-v2'] || req.headers['x-bachs-signature'];
-    const event = req.body;
+    const sigCheck = verifyBachsWebhookSignature(req);
+    if (!sigCheck.valid) {
+      console.warn('[Bachs Webhook] Rejected invalid signature:', sigCheck.reason);
+      return res.status(401).json({ success: false, message: sigCheck.reason });
+    }
+    if (!sigCheck.configured) {
+      console.warn('[Bachs Webhook] BACHS_WEBHOOK_SECRET not set; skipping signature check.');
+    }
 
-    console.log(`[Bachs Webhook] Received event: ${event.event_type || event.type || 'unknown'}`, {
-      signature: signature ? 'present' : 'none',
-      data: event.data ? event.data.id : null
+    const event = req.body || {};
+    const eventType = event.type || event.event_type || 'unknown';
+    const sessionData = event.data || {};
+
+    console.log(`[Bachs Webhook] Received event: ${eventType}`, {
+      eventId: event.id || null,
+      checkoutId: sessionData.checkout_id || sessionData.id || null,
+      chargeId: sessionData.charge_id || null
     });
 
-    // Handle completed session
-    if (event.event_type === 'checkout_session.completed' || event.type === 'checkout_session.completed') {
-      const sessionData = event.data || {};
-      const customerEmail = sessionData.customer?.email;
-      const metadata = sessionData.metadata || {};
+    const successEvents = [
+      'collection.succeeded',
+      'checkout.completed',
+      'checkout_session.completed',
+      'charge.successful'
+    ];
 
-      console.log(`[Bachs Webhook] Payment confirmed for ${customerEmail} - Item: ${metadata.itemName}`);
+    if (successEvents.includes(eventType)) {
+      const chargeStatus = (sessionData.status || '').toLowerCase();
+      // If event is collection.succeeded or checkout.completed with non-failed status, fulfill order
+      if (!chargeStatus || !['failed', 'cancelled', 'canceled', 'expired'].includes(chargeStatus)) {
+        const customerEmail = sessionData.customer?.email || sessionData.customer_details?.email;
+        const metadata = sessionData.metadata || sessionData.meta || {};
+        await recordVerifiedPurchase({
+          email: customerEmail,
+          itemId: metadata.itemId,
+          itemName: metadata.itemName,
+          itemType: metadata.itemType,
+          amount: sessionData.amount,
+          currency: sessionData.currency,
+          checkoutId: sessionData.checkout_id || sessionData.id,
+          reference: sessionData.reference || sessionData.charge_id || event.id
+        });
+        console.log(`[Bachs Webhook] Fulfilled purchase for ${customerEmail || 'guest'} - Item: ${metadata.itemName || 'YTA Product'}`);
+      }
     }
 
     return res.status(200).json({ received: true });

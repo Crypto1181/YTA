@@ -814,7 +814,7 @@ async function handleBachsAuthCheckoutSubmit(event, itemType, itemName, priceUSD
   setLoggedInUser(user, 'local_jwt_' + Date.now());
 
   // Initiate Bachs Checkout
-  initiateBachsCheckout(itemName, numericAmount, appState.currency, email, channelName);
+  initiateBachsCheckout(itemName, numericAmount, appState.currency, email, channelName, itemType);
 }
 
 function openBachsDirectCheckoutModal(itemType, itemName, priceUSD, numericAmount, convertedPrice) {
@@ -841,7 +841,7 @@ function openBachsDirectCheckoutModal(itemType, itemName, priceUSD, numericAmoun
       </div>
 
       <div style="display: flex; gap: 12px; justify-content: center;">
-        <button class="btn-primary-red" onclick="initiateBachsCheckout('${itemName.replace(/'/g, "\\'")}', '${numericAmount}', '${appState.currency}', '${authState.user ? authState.user.email : 'alex@yta.com'}', '${authState.user ? (authState.user.channelName || '') : ''}')">
+        <button class="btn-primary-red" onclick="initiateBachsCheckout('${itemName.replace(/'/g, "\\'")}', '${numericAmount}', '${appState.currency}', '${authState.user ? authState.user.email : 'alex@yta.com'}', '${authState.user ? (authState.user.channelName || '') : ''}', '${itemType}')">
           Proceed to Bachs Gateway &rarr;
         </button>
         <button class="btn-outline-pill" onclick="closeModal()">Cancel</button>
@@ -850,7 +850,7 @@ function openBachsDirectCheckoutModal(itemType, itemName, priceUSD, numericAmoun
   `);
 }
 
-async function initiateBachsCheckout(itemName, amount, currency, email, channelName) {
+async function initiateBachsCheckout(itemName, amount, currency, email, channelName, itemType = 'software') {
   closeModal();
   triggerToast(`Connecting to Bachs Gateway (${currency} ${amount})...`, 'info');
 
@@ -862,6 +862,7 @@ async function initiateBachsCheckout(itemName, amount, currency, email, channelN
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         itemName,
+        itemType,
         amount,
         currency,
         email,
@@ -873,6 +874,15 @@ async function initiateBachsCheckout(itemName, amount, currency, email, channelN
     const data = await res.json();
 
     if (res.ok && data.success && data.checkout_url) {
+      if (data.checkout_id) {
+        localStorage.setItem('yta_pending_checkout', JSON.stringify({
+          checkoutId: data.checkout_id,
+          itemName,
+          itemType,
+          amount,
+          currency
+        }));
+      }
       triggerToast('Redirecting to secure Bachs Checkout...', 'success');
       setTimeout(() => {
         window.location.href = data.checkout_url;
@@ -921,13 +931,31 @@ function checkPaymentCallback() {
     const amount = urlParams.get('amount') || '49.00';
     const curr = urlParams.get('currency') || 'USD';
 
+    let pendingCheckout = null;
+    try {
+      const rawPending = localStorage.getItem('yta_pending_checkout');
+      if (rawPending) pendingCheckout = JSON.parse(rawPending);
+    } catch (_) {}
+    localStorage.removeItem('yta_pending_checkout');
+
+    if (pendingCheckout && pendingCheckout.checkoutId) {
+      apiFetch(`/payment/verify-session/${encodeURIComponent(pendingCheckout.checkoutId)}`).catch(() => {});
+    }
+
     if (authState.user) {
       if (!authState.user.purchases) authState.user.purchases = [];
-      if (!authState.user.purchases.some(p => p.itemName === item)) {
+      const alreadyRecorded = authState.user.purchases.some(p => (
+        pendingCheckout?.checkoutId
+          ? p.checkoutId === pendingCheckout.checkoutId
+          : p.itemName === item
+      ));
+      if (!alreadyRecorded) {
         authState.user.purchases.push({
+          itemType: pendingCheckout?.itemType,
           itemName: item,
           amount,
           currency: curr,
+          checkoutId: pendingCheckout?.checkoutId,
           purchasedAt: new Date().toISOString()
         });
         localStorage.setItem('yta_auth_session', JSON.stringify(authState.user));
@@ -962,6 +990,7 @@ function checkPaymentCallback() {
     }, 250);
 
   } else if (paymentStatus === 'cancelled') {
+    localStorage.removeItem('yta_pending_checkout');
     // Clean URL query string without reloading
     window.history.replaceState({}, document.title, window.location.pathname);
     triggerToast('Bachs checkout was cancelled. No charges were made to your account.', 'info');
