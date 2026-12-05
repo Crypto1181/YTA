@@ -1857,7 +1857,7 @@ function openDemoModal(title) {
   const normalizedTitle = (title || '').toLowerCase();
   const isCourse = normalizedTitle.includes('silentchannel') || normalizedTitle.includes('playbook') || normalizedTitle.includes('faceless');
   const itemType = isCourse ? 'course' : 'software';
-  const itemPrice = isCourse ? 299 : 89;
+  const itemPrice = isCourse ? 100 : 89;
   const itemName = isCourse ? 'SilentChannel: The 2026 Playbook' : title;
   const safeName = itemName.replace(/'/g, "\\'");
 
@@ -1905,7 +1905,7 @@ function openProblemDetails(problemName, problemDesc) {
   `);
 }
 
-function openCourseDetails(courseTitle, priceUSD = 199) {
+function openCourseDetails(courseTitle, priceUSD = 99) {
   const isFree = Number(priceUSD) <= 0;
   const formatted = isFree ? 'FREE' : formatPrice(priceUSD);
   const safeTitle = courseTitle.replace(/'/g, "\\'");
@@ -1973,9 +1973,9 @@ const LEARNING_PATHS = [
     timeline: '4 Weeks • 28h 15m',
     outcome: 'Goal: Monetize your first policy-compliant channel',
     steps: [
-      { title: 'High-RPM Finance Niche Atlas', author: 'Graham Stephan', duration: '10h 00m', priceUSD: 299 },
-      { title: 'ClickMagnet Cover Lab', author: 'Finzar', duration: '5h 45m', priceUSD: 97 },
-      { title: 'ChannelOps Foundations', author: 'Dave Nick', duration: '12h 30m', priceUSD: 497 }
+      { title: 'High-RPM Finance Niche Atlas', author: 'Graham Stephan', duration: '10h 00m', priceUSD: 89 },
+      { title: 'ClickMagnet Cover Lab', author: 'Finzar', duration: '5h 45m', priceUSD: 55 },
+      { title: 'ChannelOps Foundations', author: 'Dave Nick', duration: '12h 30m', priceUSD: 99 }
     ]
   },
   {
@@ -1988,9 +1988,9 @@ const LEARNING_PATHS = [
     timeline: '3 Weeks • 20h 20m',
     outcome: 'Goal: Boost 30s intro hold, AVD & click-through rate',
     steps: [
-      { title: 'StoryArc Script Method', author: 'Paddy Galloway', duration: '6h 20m', priceUSD: 149 },
-      { title: 'PeakRetention Edit Workshop', author: 'Sarah Jenks', duration: '8h 15m', priceUSD: 199 },
-      { title: 'ClickMagnet Cover Lab', author: 'Finzar', duration: '5h 45m', priceUSD: 97 }
+      { title: 'StoryArc Script Method', author: 'Paddy Galloway', duration: '6h 20m', priceUSD: 65 },
+      { title: 'PeakRetention Edit Workshop', author: 'Sarah Jenks', duration: '8h 15m', priceUSD: 79 },
+      { title: 'ClickMagnet Cover Lab', author: 'Finzar', duration: '5h 45m', priceUSD: 55 }
     ]
   },
   {
@@ -2003,9 +2003,9 @@ const LEARNING_PATHS = [
     timeline: '6 Weeks • 25h 20m',
     outcome: 'Goal: Scale multiple revenue streams & team workflows',
     steps: [
-      { title: 'Shorts Velocity Sprint 2.0', author: 'Justin Brown', duration: '4h 50m', priceUSD: 79 },
-      { title: 'SilentChannel: The 2026 Playbook', author: 'YTA Flagship', duration: '8h 00m', priceUSD: 299 },
-      { title: 'ChannelOps Foundations', author: 'Dave Nick', duration: '12h 30m', priceUSD: 497 }
+      { title: 'Shorts Velocity Sprint 2.0', author: 'Justin Brown', duration: '4h 50m', priceUSD: 45 },
+      { title: 'SilentChannel: The 2026 Playbook', author: 'YTA Flagship', duration: '8h 00m', priceUSD: 100 },
+      { title: 'ChannelOps Foundations', author: 'Dave Nick', duration: '12h 30m', priceUSD: 99 }
     ]
   }
 ];
